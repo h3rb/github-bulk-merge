@@ -279,6 +279,55 @@ test.describe('bulk merge', () => {
     await expect(dialog.locator('.prm-progress')).toHaveText('3 merged', { timeout: 20_000 });
   });
 
+  test('merge order defaults to the list\'s own order', async ({ worker, pulls, page }) => {
+    await openList({ worker, pulls, page });
+    const dialog = await confirmMerge(page, [1, 2, 3]);
+    const order = dialog.getByRole('combobox', { name: 'Merge order' });
+    await expect(order).toHaveValue('list');
+    await expect(order.locator('option')).toHaveText(['As listed', 'PR number, lowest first', 'PR number, highest first']);
+    await expect(dialog.locator('.prm-hint')).toBeHidden();
+  });
+
+  test('choosing a PR-number order reorders the dialog, and As listed restores it', async ({ worker, pulls, page }) => {
+    await openList({ worker, pulls, page });
+    const dialog = await confirmMerge(page, [1, 2, 3]);
+    const order = dialog.getByRole('combobox', { name: 'Merge order' });
+    await order.selectOption('number-desc');
+    await expect(dialog.locator('.prm-item-number')).toHaveText(['#3', '#2', '#1']);
+    await expect(order).toHaveAccessibleDescription(/one at a time, highest number first/);
+    await order.selectOption('number-asc');
+    await expect(dialog.locator('.prm-item-number')).toHaveText(['#1', '#2', '#3']);
+    await order.selectOption('list');
+    await expect(dialog.locator('.prm-item-number')).toHaveText(['#1', '#2', '#3']);
+    await expect(dialog.locator('.prm-hint')).toBeHidden();
+  });
+
+  test('a PR-number order merges one at a time in that order, each landing before the next is sent', async ({ worker, pulls, page, github }) => {
+    await openList({ worker, pulls, page });
+    github.mergeDelayMs = 1_500;
+    const landed = [];
+    // Each landing also notes how many merge requests GitHub had received by then.
+    github.onMerged = merged => landed.push([merged.number, github.merges().length]);
+    const dialog = await confirmMerge(page, [1, 2, 3]);
+    const order = dialog.getByRole('combobox', { name: 'Merge order' });
+    await order.selectOption('number-desc');
+    await dialog.getByRole('button', { name: 'Merge 3 pull requests' }).click();
+    await expect(order).toBeDisabled();
+    await expect(dialog.locator('.prm-progress')).toHaveText('3 merged', { timeout: 30_000 });
+    expect(github.merges().map(call => call.path)).toEqual([3, 2, 1].map(n => `/repos/acme/widgets/pulls/${n}/merge-async`));
+    expect(landed).toEqual([[3, 1], [2, 2], [1, 3]]); // the next request only after the previous landed
+  });
+
+  test('in a PR-number order, a merge refused because the base branch moved is retried before the next', async ({ worker, pulls, page, github }) => {
+    await openList({ worker, pulls, page });
+    github.baseMovedOnce.add(1);
+    const dialog = await confirmMerge(page, [1, 3]);
+    await dialog.getByRole('combobox', { name: 'Merge order' }).selectOption('number-asc');
+    await dialog.getByRole('button', { name: 'Merge 2 pull requests' }).click();
+    await expect(dialog.locator('.prm-progress')).toHaveText('2 merged', { timeout: 20_000 });
+    expect(github.merges().map(call => call.path)).toEqual([1, 1, 3].map(n => `/repos/acme/widgets/pulls/${n}/merge-async`));
+  });
+
   test('a PR that conflicts once an earlier merge lands is never merged', async ({ worker, pulls, page, github }) => {
     await openList({ worker, pulls, page });
     github.onMerged = merged => {
