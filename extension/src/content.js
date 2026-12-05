@@ -431,13 +431,13 @@
     list: { label: 'As listed', hint: '', compare: null, oneAtATime: false },
     'number-asc': {
       label: 'PR number, lowest first',
-      hint: 'Merged one at a time, lowest number first: each lands before the next is sent.',
+      hint: 'Merged one at a time, lowest number first: each lands before the next is sent. If one does not merge, the run stops there.',
       compare: (a, b) => a.number - b.number,
       oneAtATime: true,
     },
     'number-desc': {
       label: 'PR number, highest first',
-      hint: 'Merged one at a time, highest number first: each lands before the next is sent.',
+      hint: 'Merged one at a time, highest number first: each lands before the next is sent. If one does not merge, the run stops there.',
       compare: (a, b) => b.number - a.number,
       oneAtATime: true,
     },
@@ -589,12 +589,12 @@
         send({ type: 'merge-stop' });
       };
       const unconfirmed = detail => ({ status: 'failed', detail: `${detail} Check this pull request before retrying.`, fatal: true, uncertain: true });
-      const settled = new Set();
+      const settled = new Map(); // number -> final status
       let note = '';
       const settle = (number, result) => {
         if (settled.has(number)) return;
-        settled.add(number);
         const final = ['merged', 'skipped', 'failed'].includes(result?.status) ? result : unconfirmed('Lost contact with the extension.');
+        settled.set(number, final.status);
         setItem(number, final.status, final.detail);
         tally[final.status] += 1;
         if (final.status === 'merged' || final.uncertain) anyMerged = true;
@@ -687,6 +687,11 @@
               await collect();
             }
             lastTry = false;
+          }
+          // Later PRs may build on this one, so the run stops rather than merge out of order.
+          if (settled.get(pr.number) !== 'merged' && !note && !stopRequested) {
+            note = `Stopped: #${pr.number} did not merge, so the rest were not sent to keep the order.`;
+            stopRun();
           }
         }
         sending = false;

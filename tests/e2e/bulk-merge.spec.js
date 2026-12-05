@@ -328,6 +328,27 @@ test.describe('bulk merge', () => {
     expect(github.merges().map(call => call.path)).toEqual([1, 1, 3].map(n => `/repos/acme/widgets/pulls/${n}/merge-async`));
   });
 
+  test('in a PR-number order, a PR that does not merge stops the run so nothing lands out of order', async ({ worker, pulls, page, github }) => {
+    await openList({ worker, pulls, page });
+    const dialog = await confirmMerge(page, [1, 2, 3]);
+    github.prs.get(2).headRefOid = sha(222); // #2 gets new commits, so it is skipped
+    await dialog.getByRole('combobox', { name: 'Merge order' }).selectOption('number-asc');
+    await dialog.getByRole('button', { name: 'Merge 3 pull requests' }).click();
+    await expect(dialog.locator('.prm-progress')).toHaveText(
+      '1 merged, 2 skipped. Stopped: #2 did not merge, so the rest were not sent to keep the order.', { timeout: 20_000 });
+    await expect(dialog.locator('.prm-item-state')).toHaveText(['Merged', 'Skipped', 'Skipped']);
+    await expect(dialog.locator('.prm-item').nth(2)).toContainText('Not sent');
+    expect(github.merges().map(call => call.path)).toEqual(['/repos/acme/widgets/pulls/1/merge-async']);
+  });
+
+  test('in list order, a PR that does not merge leaves the rest to go ahead', async ({ worker, pulls, page, github }) => {
+    await openList({ worker, pulls, page });
+    const dialog = await confirmMerge(page, [1, 2, 3]);
+    github.prs.get(2).headRefOid = sha(222);
+    await dialog.getByRole('button', { name: 'Merge 3 pull requests' }).click();
+    await expect(dialog.locator('.prm-progress')).toHaveText('2 merged, 1 skipped', { timeout: 20_000 });
+  });
+
   test('a PR that conflicts once an earlier merge lands is never merged', async ({ worker, pulls, page, github }) => {
     await openList({ worker, pulls, page });
     github.onMerged = merged => {
